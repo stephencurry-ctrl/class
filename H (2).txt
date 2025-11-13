@@ -1,0 +1,380 @@
+#ifndef SMART_PARKING_SYSTEM_H
+#define SMART_PARKING_SYSTEM_H
+
+#include <iostream>
+#include <vector>
+#include <string>
+#include <algorithm>
+#include <queue>
+#include <map>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
+#include <limits>
+
+using namespace std;
+
+enum VehicleType {
+    VT_CAR = 0,
+    VT_SUV = 1,
+    VT_TRUCK = 2,
+    VT_ELECTRIC = 3,
+    VT_MOTORCYCLE = 4,
+    VT_VIP = 5,
+    VT_UNKNOWN = 6
+};
+
+enum ParkingStatus {
+    PS_FREE = 0,
+    PS_OCCUPIED = 1,
+    PS_RESERVED = 2,
+    PS_MAINTENANCE = 3
+};
+
+enum AlertLevel {
+    AL_LOW = 0,
+    AL_MEDIUM = 1,
+    AL_HIGH = 2,
+    AL_CRITICAL = 3
+};
+
+struct VehicleInfo {
+    string licensePlate;
+    VehicleType type;
+    string ownerName;
+    string contactInfo;
+    bool isBlacklisted;
+    time_t registrationTime;
+    
+    VehicleInfo();
+    VehicleInfo(const string& plate, VehicleType vt, const string& owner, 
+               const string& contact);
+};
+
+struct ParkingSpot {
+    int id;
+    string location;
+    ParkingStatus status;
+    VehicleType suitableType;
+    double distanceFromEntrance;
+    time_t lastOccupiedTime;
+    time_t lastFreedTime;
+    double hourlyRate;
+    bool hasCharger;
+    bool isCovered;
+    
+    ParkingSpot();
+    ParkingSpot(int spotId, const string& loc, double distance, 
+               VehicleType suitable, double rate = 5.0, bool charger = false, bool covered = false);
+};
+
+struct ParkingRecord {
+    string recordId;
+    string licensePlate;
+    int parkingSpotId;
+    time_t entryTime;
+    time_t exitTime;
+    double parkingFee;
+    bool isPaid;
+    VehicleType vehicleType;
+    string entryOperator;
+    string exitOperator;
+    
+    ParkingRecord();
+    ParkingRecord(const string& plate, int spotId, VehicleType vt, 
+                 const string& operatorName);
+};
+
+struct AlertInfo {
+    string alertId;
+    string licensePlate;
+    AlertLevel level;
+    string description;
+    time_t alertTime;
+    bool isHandled;
+    string handler;
+    time_t handleTime;
+    
+    AlertInfo(const string& plate, AlertLevel lvl, const string& desc);
+};
+
+struct PricingRule {
+    double baseRate;
+    double dailyMax;
+    double nightRateMultiplier;
+    map<VehicleType, double> typeMultipliers;
+    map<int, double> durationDiscounts;
+    
+    PricingRule();
+};
+
+struct RecommendationStrategy {
+    double distanceWeight;
+    double freeTimeWeight;
+    double priceWeight;
+    double suitabilityWeight;
+    double preferenceWeight;
+    
+    RecommendationStrategy();
+};
+
+struct RecommendationResult {
+    ParkingSpot spot;
+    double score;
+    string reason;
+    
+    RecommendationResult(const ParkingSpot& s, double sc, const string& r);
+    
+    bool operator<(const RecommendationResult& other) const;
+};
+
+struct StatisticsData {
+    int totalSpots;
+    int freeSpots;
+    int occupiedSpots;
+    int reservedSpots;
+    int maintenanceSpots;
+    map<VehicleType, int> vehicleTypeCount;
+    time_t lastUpdateTime;
+    
+    StatisticsData();
+};
+
+// 工具函数声明
+string timeToString(time_t timestamp);
+string vehicleTypeToString(VehicleType type);
+string parkingStatusToString(ParkingStatus status);
+string alertLevelToString(AlertLevel level);
+
+// 日志类
+class Logger {
+private:
+    static Logger* instance;
+    ofstream logFile;
+    string logFileName;
+    
+    Logger();
+    
+public:
+    static Logger* getInstance();
+    void log(const string& level, const string& message);
+    void info(const string& message);
+    void warning(const string& message);
+    void error(const string& message);
+    void debug(const string& message);
+    ~Logger();
+};
+
+// 停车记录管理类
+class ParkingRecordManager {
+private:
+    vector<ParkingRecord> activeRecords;
+    vector<ParkingRecord> historicalRecords;
+    Logger* logger;
+    
+public:
+    ParkingRecordManager();
+    bool addEntryRecord(const string& licensePlate, int spotId, 
+                       VehicleType vehicleType, const string& operatorName);
+    bool addExitRecord(const string& licensePlate, time_t exitTime, 
+                      double parkingFee, const string& operatorName);
+    ParkingRecord* findActiveRecordByLicense(const string& licensePlate);
+    ParkingRecord* findActiveRecordBySpot(int spotId);
+    vector<ParkingRecord> getAllActiveRecords();
+    vector<ParkingRecord> getHistoricalRecords(int limit = 100);
+    vector<ParkingRecord> getRecordsByTimeRange(time_t startTime, time_t endTime);
+    vector<ParkingRecord> getRecordsByLicense(const string& licensePlate);
+    int getActiveRecordsCount();
+    bool exportRecordsToFile(const string& filename);
+    
+private:
+    string toString(int value);
+    string toString(double value);
+};
+
+// 车位推荐引擎类
+class ParkingRecommender {
+private:
+    RecommendationStrategy strategy;
+    Logger* logger;
+    
+public:
+    ParkingRecommender();
+    void setStrategy(const RecommendationStrategy& newStrategy);
+    RecommendationStrategy getStrategy() const;
+    vector<RecommendationResult> recommendSpots(
+        const vector<ParkingSpot>& availableSpots,
+        const VehicleInfo& vehicleInfo,
+        const map<string, double>& userPreferences = map<string, double>());
+    
+private:
+    double calculateDistanceScore(const ParkingSpot& spot);
+    double calculateFreeTimeScore(const ParkingSpot& spot);
+    double calculatePriceScore(const ParkingSpot& spot);
+    double calculateSuitabilityScore(const ParkingSpot& spot, const VehicleInfo& vehicle);
+    double calculatePreferenceScore(const ParkingSpot& spot, 
+                                   const map<string, double>& preferences);
+    string generateRecommendationReason(const ParkingSpot& spot,
+                                       double distanceScore,
+                                       double freeTimeScore,
+                                       double priceScore,
+                                       double suitabilityScore,
+                                       double preferenceScore);
+    string toString(size_t value);
+};
+
+// 车牌识别预警管理类
+class LicensePlateAlertManager {
+private:
+    map<string, VehicleInfo> blacklist;
+    map<string, VehicleInfo> whitelist;
+    vector<AlertInfo> activeAlerts;
+    vector<AlertInfo> historicalAlerts;
+    Logger* logger;
+    
+public:
+    LicensePlateAlertManager();
+    AlertInfo* processDetectedLicensePlate(const string& licensePlate, 
+                                          const VehicleInfo& vehicleInfo);
+    bool addToBlacklist(const VehicleInfo& vehicleInfo);
+    bool removeFromBlacklist(const string& licensePlate);
+    bool addToWhitelist(const VehicleInfo& vehicleInfo);
+    bool handleAlert(const string& alertId, const string& handler);
+    vector<AlertInfo> getActiveAlerts();
+    map<string, VehicleInfo> getBlacklist();
+    map<string, VehicleInfo> getWhitelist();
+    
+private:
+    void initializeDefaultLists();
+};
+
+// 停车收费管理类
+class ParkingChargeManager {
+private:
+    PricingRule pricingRule;
+    map<string, double> paymentRecords;
+    Logger* logger;
+    
+public:
+    ParkingChargeManager();
+    void setPricingRule(const PricingRule& newRule);
+    PricingRule getPricingRule() const;
+    double calculateParkingFee(time_t entryTime, time_t exitTime, 
+                              VehicleType vehicleType, int parkingSpotId = -1);
+    bool processPayment(const string& recordId, double amount, 
+                       const string& paymentMethod = "现金");
+    double getDailyRevenue(time_t date);
+    double getMonthlyRevenue(int year, int month);
+    bool exportChargeRecordsToFile(const string& filename);
+    
+private:
+    double applyDurationDiscount(double fee, double hours);
+    double applyNightRate(double fee, time_t entryTime, time_t exitTime);
+    time_t getStartOfDay(time_t timestamp);
+    string toString(double value);
+    string toString(int value);
+};
+
+// 停车统计管理类
+class ParkingStatisticsManager {
+private:
+    StatisticsData currentStats;
+    map<time_t, StatisticsData> historicalStats;
+    Logger* logger;
+    
+public:
+    ParkingStatisticsManager();
+    void updateStatistics(const vector<ParkingSpot>& spots,
+                         const vector<ParkingRecord>& activeRecords);
+    StatisticsData getCurrentStatistics();
+    map<time_t, StatisticsData> getHistoricalStatistics();
+    double getParkingUsageRate();
+    map<VehicleType, double> getVehicleTypeDistribution();
+    string generateStatisticsReport();
+    bool exportStatisticsToFile(const string& filename);
+    
+private:
+    time_t getCurrentHour();
+};
+
+// 数据持久化管理类
+class DataPersistenceManager {
+private:
+    string dataDirectory;
+    Logger* logger;
+    
+public:
+    DataPersistenceManager(const string& directory = "./data");
+    bool saveParkingSpots(const vector<ParkingSpot>& spots);
+    vector<ParkingSpot> loadParkingSpots();
+    bool backupSystemData();
+    
+private:
+    bool createDataDirectory();
+    bool createDirectory(const string& path);
+    string toString(size_t value);
+};
+
+// 主系统类
+class SmartParkingSystemExtension {
+private:
+    ParkingRecordManager* recordManager;
+    ParkingRecommender* recommender;
+    LicensePlateAlertManager* alertManager;
+    ParkingChargeManager* chargeManager;
+    ParkingStatisticsManager* statisticsManager;
+    DataPersistenceManager* persistenceManager;
+    
+    vector<ParkingSpot> parkingSpots;
+    map<string, VehicleInfo> registeredVehicles;
+    
+    Logger* logger;
+    
+public:
+    SmartParkingSystemExtension();
+    ~SmartParkingSystemExtension();
+    
+    bool addParkingSpot(const ParkingSpot& spot);
+    bool processVehicleEntry(const string& licensePlate, VehicleType vehicleType,
+                            const string& ownerName, const string& contactInfo,
+                            const string& operatorName);
+    bool processVehicleExit(const string& licensePlate, const string& operatorName);
+    vector<RecommendationResult> getParkingRecommendations(
+        const VehicleInfo& vehicleInfo,
+        const map<string, double>& preferences);
+    bool addBlacklistVehicle(const VehicleInfo& vehicleInfo);
+    bool addWhitelistVehicle(const VehicleInfo& vehicleInfo);
+    string getSystemStatisticsReport();
+    void exportAllData();
+    bool backupSystem();
+    vector<ParkingSpot> getParkingSpots() const;
+    
+    ParkingRecordManager& getRecordManager();
+    ParkingRecommender& getRecommender();
+    LicensePlateAlertManager& getAlertManager();
+    ParkingChargeManager& getChargeManager();
+    ParkingStatisticsManager& getStatisticsManager();
+    
+private:
+    void loadSystemData();
+    void initializeSampleData();
+    vector<ParkingSpot> getAvailableParkingSpots();
+    void updateParkingSpotStatus(int spotId, ParkingStatus newStatus);
+    void registerVehicle(const VehicleInfo& vehicleInfo);
+    void updateStatistics();
+    string toString(int value);
+    string toString(double value);
+    string toString(time_t value);
+    string toString(size_t value);
+};
+
+// 辅助函数声明
+VehicleType selectVehicleType();
+bool inputBoolean(const string& prompt);
+void demonstrateSmartParkingSystem();
+
+#endif // SMART_PARKING_SYSTEM_H

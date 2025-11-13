@@ -1,0 +1,1556 @@
+#include "SmartParkingSystem.h"
+
+// 结构体实现
+VehicleInfo::VehicleInfo() : licensePlate(""), type(VT_CAR), ownerName(""), 
+                   contactInfo(""), isBlacklisted(false), registrationTime(time(NULL)) {}
+
+VehicleInfo::VehicleInfo(const string& plate, VehicleType vt, const string& owner, 
+               const string& contact)
+    : licensePlate(plate), type(vt), ownerName(owner), contactInfo(contact),
+      isBlacklisted(false), registrationTime(time(NULL)) {}
+
+ParkingSpot::ParkingSpot() : id(-1), location(""), status(PS_FREE), 
+                   suitableType(VT_CAR), distanceFromEntrance(0.0),
+                   lastOccupiedTime(0), lastFreedTime(time(NULL)),
+                   hourlyRate(5.0), hasCharger(false), isCovered(false) {}
+
+ParkingSpot::ParkingSpot(int spotId, const string& loc, double distance, 
+               VehicleType suitable, double rate, bool charger, bool covered)
+    : id(spotId), location(loc), status(PS_FREE), 
+      suitableType(suitable), distanceFromEntrance(distance),
+      lastOccupiedTime(0), lastFreedTime(time(NULL)),
+      hourlyRate(rate), hasCharger(charger), isCovered(covered) {}
+
+ParkingRecord::ParkingRecord() : recordId(""), licensePlate(""), parkingSpotId(-1), 
+                     entryTime(0), exitTime(0), parkingFee(0.0), 
+                     isPaid(false), vehicleType(VT_CAR),
+                     entryOperator(""), exitOperator("") {}
+
+ParkingRecord::ParkingRecord(const string& plate, int spotId, VehicleType vt, 
+                 const string& operatorName)
+    : licensePlate(plate), parkingSpotId(spotId), vehicleType(vt),
+      entryTime(time(NULL)), exitTime(0), parkingFee(0.0), 
+      isPaid(false), entryOperator(operatorName), exitOperator("") {
+    ostringstream oss;
+    oss << "REC_" << setw(10) << setfill('0') << entryTime << "_" << spotId;
+    recordId = oss.str();
+}
+
+AlertInfo::AlertInfo(const string& plate, AlertLevel lvl, const string& desc)
+    : licensePlate(plate), level(lvl), description(desc), 
+      alertTime(time(NULL)), isHandled(false), handler(""), handleTime(0) {
+    ostringstream oss;
+    oss << "ALT_" << setw(10) << setfill('0') << alertTime << "_" << plate;
+    alertId = oss.str();
+}
+
+PricingRule::PricingRule() : baseRate(5.0), dailyMax(50.0), nightRateMultiplier(0.8) {
+    typeMultipliers[VT_CAR] = 1.0;
+    typeMultipliers[VT_SUV] = 1.2;
+    typeMultipliers[VT_TRUCK] = 1.5;
+    typeMultipliers[VT_ELECTRIC] = 0.8;
+    typeMultipliers[VT_MOTORCYCLE] = 0.5;
+    typeMultipliers[VT_VIP] = 0.0;
+    
+    durationDiscounts[2] = 1.0;
+    durationDiscounts[6] = 0.9;
+    durationDiscounts[12] = 0.8;
+    durationDiscounts[24] = 0.7;
+}
+
+RecommendationStrategy::RecommendationStrategy() 
+    : distanceWeight(0.3), freeTimeWeight(0.2), priceWeight(0.2),
+      suitabilityWeight(0.2), preferenceWeight(0.1) {}
+
+RecommendationResult::RecommendationResult(const ParkingSpot& s, double sc, const string& r)
+    : spot(s), score(sc), reason(r) {}
+
+bool RecommendationResult::operator<(const RecommendationResult& other) const {
+    return score > other.score;
+}
+
+StatisticsData::StatisticsData() : totalSpots(0), freeSpots(0), occupiedSpots(0),
+                      reservedSpots(0), maintenanceSpots(0), lastUpdateTime(time(NULL)) {}
+
+// 工具函数实现
+string timeToString(time_t timestamp) {
+    char buffer[80];
+    struct tm* timeinfo = localtime(&timestamp);
+    strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", timeinfo);
+    return string(buffer);
+}
+
+string vehicleTypeToString(VehicleType type) {
+    switch (type) {
+        case VT_CAR: return "小型汽车";
+        case VT_SUV: return "SUV";
+        case VT_TRUCK: return "卡车";
+        case VT_ELECTRIC: return "电动车";
+        case VT_MOTORCYCLE: return "摩托车";
+        case VT_VIP: return "VIP车辆";
+        default: return "未知类型";
+    }
+}
+
+string parkingStatusToString(ParkingStatus status) {
+    switch (status) {
+        case PS_FREE: return "空闲";
+        case PS_OCCUPIED: return "占用";
+        case PS_RESERVED: return "预定";
+        case PS_MAINTENANCE: return "维护";
+        default: return "未知状态";
+    }
+}
+
+string alertLevelToString(AlertLevel level) {
+    switch (level) {
+        case AL_LOW: return "低风险";
+        case AL_MEDIUM: return "中风险";
+        case AL_HIGH: return "高风险";
+        case AL_CRITICAL: return "严重风险";
+        default: return "未知级别";
+    }
+}
+
+// Logger类实现
+Logger* Logger::instance = NULL;
+
+Logger::Logger() {
+    time_t now = time(NULL);
+    struct tm* timeinfo = localtime(&now);
+    char buffer[80];
+    strftime(buffer, sizeof(buffer), "parking_log_%Y%m%d_%H%M%S.txt", timeinfo);
+    logFileName = buffer;
+    
+    logFile.open(logFileName.c_str(), ios::app);
+    if (!logFile.is_open()) {
+        cerr << "无法打开日志文件: " << logFileName << endl;
+    }
+}
+
+Logger* Logger::getInstance() {
+    if (instance == NULL) {
+        instance = new Logger();
+    }
+    return instance;
+}
+
+void Logger::log(const string& level, const string& message) {
+    time_t now = time(NULL);
+    struct tm* timeinfo = localtime(&now);
+    char timeBuffer[80];
+    strftime(timeBuffer, sizeof(timeBuffer), "%Y-%m-%d %H:%M:%S", timeinfo);
+    
+    ostringstream oss;
+    oss << "[" << timeBuffer << "] ";
+    oss << "[" << level << "] " << message;
+    
+    string logEntry = oss.str();
+    
+    cout << logEntry << endl;
+    
+    if (logFile.is_open()) {
+        logFile << logEntry << endl;
+        logFile.flush();
+    }
+}
+
+void Logger::info(const string& message) {
+    log("INFO", message);
+}
+
+void Logger::warning(const string& message) {
+    log("WARNING", message);
+}
+
+void Logger::error(const string& message) {
+    log("ERROR", message);
+}
+
+void Logger::debug(const string& message) {
+    log("DEBUG", message);
+}
+
+Logger::~Logger() {
+    if (logFile.is_open()) {
+        logFile.close();
+    }
+}
+
+// ParkingRecordManager类实现
+ParkingRecordManager::ParkingRecordManager() {
+    logger = Logger::getInstance();
+    logger->info("停车记录管理器初始化完成");
+}
+
+bool ParkingRecordManager::addEntryRecord(const string& licensePlate, int spotId, 
+                       VehicleType vehicleType, const string& operatorName) {
+    for (vector<ParkingRecord>::const_iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->licensePlate == licensePlate) {
+            logger->warning("车辆 " + licensePlate + " 已有活跃停车记录");
+            return false;
+        }
+    }
+    
+    for (vector<ParkingRecord>::const_iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->parkingSpotId == spotId) {
+            logger->warning("车位 " + toString(spotId) + " 已被占用");
+            return false;
+        }
+    }
+    
+    ParkingRecord newRecord(licensePlate, spotId, vehicleType, operatorName);
+    activeRecords.push_back(newRecord);
+    
+    string logMsg = "车辆入场记录创建 - 车牌: " + licensePlate + 
+                   ", 车位: " + toString(spotId) + 
+                   ", 记录ID: " + newRecord.recordId;
+    logger->info(logMsg);
+    
+    return true;
+}
+
+bool ParkingRecordManager::addExitRecord(const string& licensePlate, time_t exitTime, 
+                      double parkingFee, const string& operatorName) {
+    for (vector<ParkingRecord>::iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->licensePlate == licensePlate) {
+            it->exitTime = exitTime;
+            it->parkingFee = parkingFee;
+            it->exitOperator = operatorName;
+            it->isPaid = true;
+            
+            historicalRecords.push_back(*it);
+            activeRecords.erase(it);
+            
+            string logMsg = "车辆出场记录更新 - 车牌: " + licensePlate + 
+                           ", 费用: " + toString(parkingFee) + "元";
+            logger->info(logMsg);
+            
+            return true;
+        }
+    }
+    
+    logger->warning("未找到车辆 " + licensePlate + " 的活跃停车记录");
+    return false;
+}
+
+ParkingRecord* ParkingRecordManager::findActiveRecordByLicense(const string& licensePlate) {
+    for (vector<ParkingRecord>::iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->licensePlate == licensePlate) {
+            return &(*it);
+        }
+    }
+    return NULL;
+}
+
+ParkingRecord* ParkingRecordManager::findActiveRecordBySpot(int spotId) {
+    for (vector<ParkingRecord>::iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->parkingSpotId == spotId) {
+            return &(*it);
+        }
+    }
+    return NULL;
+}
+
+vector<ParkingRecord> ParkingRecordManager::getAllActiveRecords() {
+    return activeRecords;
+}
+
+vector<ParkingRecord> ParkingRecordManager::getHistoricalRecords(int limit) {
+    if (historicalRecords.size() > limit) {
+        return vector<ParkingRecord>(
+            historicalRecords.end() - limit, historicalRecords.end());
+    }
+    return historicalRecords;
+}
+
+vector<ParkingRecord> ParkingRecordManager::getRecordsByTimeRange(time_t startTime, time_t endTime) {
+    vector<ParkingRecord> result;
+    
+    for (vector<ParkingRecord>::const_iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->entryTime >= startTime && it->entryTime <= endTime) {
+            result.push_back(*it);
+        }
+    }
+    
+    for (vector<ParkingRecord>::const_iterator it = historicalRecords.begin(); 
+         it != historicalRecords.end(); ++it) {
+        if (it->entryTime >= startTime && it->entryTime <= endTime) {
+            result.push_back(*it);
+        }
+    }
+    
+    return result;
+}
+
+vector<ParkingRecord> ParkingRecordManager::getRecordsByLicense(const string& licensePlate) {
+    vector<ParkingRecord> result;
+    
+    for (vector<ParkingRecord>::const_iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        if (it->licensePlate == licensePlate) {
+            result.push_back(*it);
+        }
+    }
+    
+    for (vector<ParkingRecord>::const_iterator it = historicalRecords.begin(); 
+         it != historicalRecords.end(); ++it) {
+        if (it->licensePlate == licensePlate) {
+            result.push_back(*it);
+        }
+    }
+    
+    return result;
+}
+
+int ParkingRecordManager::getActiveRecordsCount() {
+    return activeRecords.size();
+}
+
+bool ParkingRecordManager::exportRecordsToFile(const string& filename) {
+    ofstream file(filename.c_str());
+    if (!file.is_open()) {
+        logger->error("无法打开文件进行导出: " + filename);
+        return false;
+    }
+    
+    file << "记录ID,车牌号,车位ID,入场时间,出场时间,停车费用,是否支付,车辆类型,入场操作员,出场操作员\n";
+    
+    for (vector<ParkingRecord>::const_iterator it = historicalRecords.begin(); 
+         it != historicalRecords.end(); ++it) {
+        file << it->recordId << ","
+             << it->licensePlate << ","
+             << it->parkingSpotId << ","
+             << it->entryTime << ","
+             << it->exitTime << ","
+             << it->parkingFee << ","
+             << (it->isPaid ? "是" : "否") << ","
+             << it->vehicleType << ","
+             << it->entryOperator << ","
+             << it->exitOperator << "\n";
+    }
+    
+    for (vector<ParkingRecord>::const_iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        file << it->recordId << ","
+             << it->licensePlate << ","
+             << it->parkingSpotId << ","
+             << it->entryTime << ","
+             << "N/A" << ","
+             << "0.0" << ","
+             << "否" << ","
+             << it->vehicleType << ","
+             << it->entryOperator << ","
+             << "N/A" << "\n";
+    }
+    
+    file.close();
+    logger->info("停车记录已导出到文件: " + filename);
+    return true;
+}
+
+string ParkingRecordManager::toString(int value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+string ParkingRecordManager::toString(double value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+// ParkingRecommender类实现
+ParkingRecommender::ParkingRecommender() {
+    logger = Logger::getInstance();
+    logger->info("车位推荐引擎初始化完成");
+}
+
+void ParkingRecommender::setStrategy(const RecommendationStrategy& newStrategy) {
+    strategy = newStrategy;
+    logger->info("车位推荐策略已更新");
+}
+
+RecommendationStrategy ParkingRecommender::getStrategy() const {
+    return strategy;
+}
+
+vector<RecommendationResult> ParkingRecommender::recommendSpots(
+    const vector<ParkingSpot>& availableSpots,
+    const VehicleInfo& vehicleInfo,
+    const map<string, double>& userPreferences) {
+    
+    logger->info("开始为车辆 " + vehicleInfo.licensePlate + " 推荐车位");
+    
+    vector<RecommendationResult> results;
+    
+    for (vector<ParkingSpot>::const_iterator it = availableSpots.begin(); 
+         it != availableSpots.end(); ++it) {
+        if (it->status != PS_FREE) {
+            continue;
+        }
+        
+        double distanceScore = calculateDistanceScore(*it);
+        double freeTimeScore = calculateFreeTimeScore(*it);
+        double priceScore = calculatePriceScore(*it);
+        double suitabilityScore = calculateSuitabilityScore(*it, vehicleInfo);
+        double preferenceScore = calculatePreferenceScore(*it, userPreferences);
+        
+        double totalScore = 
+            distanceScore * strategy.distanceWeight +
+            freeTimeScore * strategy.freeTimeWeight +
+            priceScore * strategy.priceWeight +
+            suitabilityScore * strategy.suitabilityWeight +
+            preferenceScore * strategy.preferenceWeight;
+        
+        string reason = generateRecommendationReason(
+            *it, distanceScore, freeTimeScore, priceScore, 
+            suitabilityScore, preferenceScore);
+        
+        results.push_back(RecommendationResult(*it, totalScore, reason));
+    }
+    
+    sort(results.begin(), results.end());
+    
+    logger->info("车位推荐完成，共推荐 " + toString(results.size()) + " 个车位");
+    
+    return results;
+}
+
+double ParkingRecommender::calculateDistanceScore(const ParkingSpot& spot) {
+    const double MAX_DISTANCE = 500.0;
+    double normalizedDistance = spot.distanceFromEntrance / MAX_DISTANCE;
+    return max(0.0, 1.0 - normalizedDistance);
+}
+
+double ParkingRecommender::calculateFreeTimeScore(const ParkingSpot& spot) {
+    time_t now = time(NULL);
+    time_t freeDuration = now - spot.lastFreedTime;
+    
+    const double MAX_FREE_DURATION = 24 * 3600;
+    double normalizedDuration = static_cast<double>(freeDuration) / MAX_FREE_DURATION;
+    return min(1.0, normalizedDuration);
+}
+
+double ParkingRecommender::calculatePriceScore(const ParkingSpot& spot) {
+    const double MAX_HOURLY_RATE = 20.0;
+    double normalizedPrice = spot.hourlyRate / MAX_HOURLY_RATE;
+    return max(0.0, 1.0 - normalizedPrice);
+}
+
+double ParkingRecommender::calculateSuitabilityScore(const ParkingSpot& spot, const VehicleInfo& vehicle) {
+    if (spot.suitableType != vehicle.type) {
+        return 0.3;
+    }
+    
+    double score = 0.7;
+    
+    if (vehicle.type == VT_ELECTRIC && spot.hasCharger) {
+        score += 0.3;
+    }
+    
+    if (vehicle.type == VT_VIP && spot.isCovered) {
+        score += 0.2;
+    }
+    
+    return min(1.0, score);
+}
+
+double ParkingRecommender::calculatePreferenceScore(const ParkingSpot& spot, 
+                                   const map<string, double>& preferences) {
+    double score = 0.5;
+    
+    for (map<string, double>::const_iterator it = preferences.begin(); 
+         it != preferences.end(); ++it) {
+        if (it->first == "hasCharger" && spot.hasCharger) {
+            score += it->second;
+        } else if (it->first == "isCovered" && spot.isCovered) {
+            score += it->second;
+        } else if (it->first == "lowPrice" && spot.hourlyRate < 8.0) {
+            score += it->second;
+        } else if (it->first == "closeDistance" && spot.distanceFromEntrance < 50.0) {
+            score += it->second;
+        }
+    }
+    
+    return min(1.0, max(0.0, score));
+}
+
+string ParkingRecommender::generateRecommendationReason(const ParkingSpot& spot,
+                                       double distanceScore,
+                                       double freeTimeScore,
+                                       double priceScore,
+                                       double suitabilityScore,
+                                       double preferenceScore) {
+    vector<string> reasons;
+    
+    if (distanceScore > 0.8) {
+        reasons.push_back("距离入口很近");
+    } else if (distanceScore < 0.3) {
+        reasons.push_back("距离稍远但其他条件优越");
+    }
+    
+    if (freeTimeScore > 0.7) {
+        reasons.push_back("长时间空闲");
+    }
+    
+    if (priceScore > 0.8) {
+        reasons.push_back("价格优惠");
+    }
+    
+    if (suitabilityScore > 0.8) {
+        reasons.push_back("非常适合您的车型");
+    }
+    
+    if (spot.hasCharger) {
+        reasons.push_back("配备充电桩");
+    }
+    
+    if (spot.isCovered) {
+        reasons.push_back("有顶棚保护");
+    }
+    
+    if (reasons.empty()) {
+        return "基础推荐车位";
+    }
+    
+    string reason = "推荐理由: ";
+    for (size_t i = 0; i < reasons.size(); ++i) {
+        if (i > 0) reason += "，";
+        reason += reasons[i];
+    }
+    
+    return reason;
+}
+
+string ParkingRecommender::toString(size_t value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+// LicensePlateAlertManager类实现
+LicensePlateAlertManager::LicensePlateAlertManager() {
+    logger = Logger::getInstance();
+    initializeDefaultLists();
+    logger->info("车牌识别预警管理器初始化完成");
+}
+
+AlertInfo* LicensePlateAlertManager::processDetectedLicensePlate(const string& licensePlate, 
+                                          const VehicleInfo& vehicleInfo) {
+    if (blacklist.find(licensePlate) != blacklist.end()) {
+        AlertInfo alert(licensePlate, AL_CRITICAL, "黑名单车辆，禁止入场");
+        activeAlerts.push_back(alert);
+        
+        logger->warning("检测到黑名单车辆: " + licensePlate);
+        return &activeAlerts.back();
+    }
+    
+    if (vehicleInfo.licensePlate.empty() || vehicleInfo.ownerName.empty()) {
+        AlertInfo alert(licensePlate, AL_MEDIUM, "车辆信息不完整，需要人工核查");
+        activeAlerts.push_back(alert);
+        
+        logger->warning("车辆信息不完整: " + licensePlate);
+        return &activeAlerts.back();
+    }
+    
+    if (whitelist.find(licensePlate) != whitelist.end()) {
+        logger->info("识别到白名单VIP车辆: " + licensePlate);
+        return NULL;
+    }
+    
+    logger->info("车辆识别通过: " + licensePlate);
+    return NULL;
+}
+
+bool LicensePlateAlertManager::addToBlacklist(const VehicleInfo& vehicleInfo) {
+    if (blacklist.find(vehicleInfo.licensePlate) != blacklist.end()) {
+        logger->warning("车辆已在黑名单中: " + vehicleInfo.licensePlate);
+        return false;
+    }
+    
+    blacklist[vehicleInfo.licensePlate] = vehicleInfo;
+    blacklist[vehicleInfo.licensePlate].isBlacklisted = true;
+    
+    logger->info("车辆已添加到黑名单: " + vehicleInfo.licensePlate);
+    return true;
+}
+
+bool LicensePlateAlertManager::removeFromBlacklist(const string& licensePlate) {
+    map<string, VehicleInfo>::iterator it = blacklist.find(licensePlate);
+    if (it == blacklist.end()) {
+        logger->warning("车辆不在黑名单中: " + licensePlate);
+        return false;
+    }
+    
+    blacklist.erase(it);
+    logger->info("车辆已从黑名单移除: " + licensePlate);
+    return true;
+}
+
+bool LicensePlateAlertManager::addToWhitelist(const VehicleInfo& vehicleInfo) {
+    if (whitelist.find(vehicleInfo.licensePlate) != whitelist.end()) {
+        logger->warning("车辆已在白名单中: " + vehicleInfo.licensePlate);
+        return false;
+    }
+    
+    whitelist[vehicleInfo.licensePlate] = vehicleInfo;
+    
+    logger->info("车辆已添加到白名单: " + vehicleInfo.licensePlate);
+    return true;
+}
+
+bool LicensePlateAlertManager::handleAlert(const string& alertId, const string& handler) {
+    for (vector<AlertInfo>::iterator it = activeAlerts.begin(); 
+         it != activeAlerts.end(); ++it) {
+        if (it->alertId == alertId) {
+            it->isHandled = true;
+            it->handler = handler;
+            it->handleTime = time(NULL);
+            
+            historicalAlerts.push_back(*it);
+            activeAlerts.erase(it);
+            
+            logger->info("预警已处理: " + alertId + "，处理人: " + handler);
+            return true;
+        }
+    }
+    
+    logger->warning("未找到预警: " + alertId);
+    return false;
+}
+
+vector<AlertInfo> LicensePlateAlertManager::getActiveAlerts() {
+    return activeAlerts;
+}
+
+map<string, VehicleInfo> LicensePlateAlertManager::getBlacklist() {
+    return blacklist;
+}
+
+map<string, VehicleInfo> LicensePlateAlertManager::getWhitelist() {
+    return whitelist;
+}
+
+void LicensePlateAlertManager::initializeDefaultLists() {
+    logger->info("默认名单初始化完成（无预设数据，需手动添加）");
+}
+
+// ParkingChargeManager类实现
+ParkingChargeManager::ParkingChargeManager() {
+    logger = Logger::getInstance();
+    logger->info("停车收费管理器初始化完成");
+}
+
+void ParkingChargeManager::setPricingRule(const PricingRule& newRule) {
+    pricingRule = newRule;
+    logger->info("停车收费规则已更新");
+}
+
+PricingRule ParkingChargeManager::getPricingRule() const {
+    return pricingRule;
+}
+
+double ParkingChargeManager::calculateParkingFee(time_t entryTime, time_t exitTime, 
+                              VehicleType vehicleType, int parkingSpotId) {
+    double totalFee = 0.0;
+    
+    double parkingHours = static_cast<double>(exitTime - entryTime) / 3600.0;
+    
+    if (vehicleType == VT_VIP) {
+        logger->info("VIP车辆免费停车");
+        return 0.0;
+    }
+    
+    double baseFee = parkingHours * pricingRule.baseRate;
+    
+    double typeMultiplier = pricingRule.typeMultipliers[vehicleType];
+    totalFee = baseFee * typeMultiplier;
+    
+    totalFee = applyDurationDiscount(totalFee, parkingHours);
+    
+    totalFee = applyNightRate(totalFee, entryTime, exitTime);
+    
+    totalFee = min(totalFee, pricingRule.dailyMax * ceil(parkingHours / 24.0));
+    
+    totalFee = max(totalFee, pricingRule.baseRate * 0.5);
+    
+    string logMsg = "停车费用计算 - 时长: " + toString(parkingHours) + 
+                   "小时, 车型: " + toString(vehicleType) +
+                   ", 费用: " + toString(totalFee) + "元";
+    logger->info(logMsg);
+    
+    return totalFee;
+}
+
+bool ParkingChargeManager::processPayment(const string& recordId, double amount, 
+                       const string& paymentMethod) {
+    if (paymentRecords.find(recordId) != paymentRecords.end()) {
+        logger->warning("记录ID " + recordId + " 已支付");
+        return false;
+    }
+    
+    paymentRecords[recordId] = amount;
+    
+    string logMsg = "支付处理成功 - 记录ID: " + recordId + 
+                   ", 金额: " + toString(amount) + "元" +
+                   ", 支付方式: " + paymentMethod;
+    logger->info(logMsg);
+    
+    return true;
+}
+
+double ParkingChargeManager::getDailyRevenue(time_t date) {
+    double revenue = 0.0;
+    time_t startOfDay = getStartOfDay(date);
+    time_t endOfDay = startOfDay + 24 * 3600;
+    
+    for (map<string, double>::const_iterator it = paymentRecords.begin(); 
+         it != paymentRecords.end(); ++it) {
+        revenue += it->second;
+    }
+    
+    return revenue;
+}
+
+double ParkingChargeManager::getMonthlyRevenue(int year, int month) {
+    double revenue = 0.0;
+    for (map<string, double>::const_iterator it = paymentRecords.begin(); 
+         it != paymentRecords.end(); ++it) {
+        revenue += it->second;
+    }
+    
+    return revenue;
+}
+
+bool ParkingChargeManager::exportChargeRecordsToFile(const string& filename) {
+    ofstream file(filename.c_str());
+    if (!file.is_open()) {
+        logger->error("无法打开文件进行导出: " + filename);
+        return false;
+    }
+    
+    file << "记录ID,支付金额,支付时间\n";
+    
+    for (map<string, double>::const_iterator it = paymentRecords.begin(); 
+         it != paymentRecords.end(); ++it) {
+        file << it->first << "," << it->second << "," << time(NULL) << "\n";
+    }
+    
+    file.close();
+    logger->info("收费记录已导出到文件: " + filename);
+    return true;
+}
+
+double ParkingChargeManager::applyDurationDiscount(double fee, double hours) {
+    double discountRate = 1.0;
+    
+    for (map<int, double>::const_iterator it = pricingRule.durationDiscounts.begin(); 
+         it != pricingRule.durationDiscounts.end(); ++it) {
+        if (hours <= it->first) {
+            discountRate = it->second;
+            break;
+        }
+    }
+    
+    return fee * discountRate;
+}
+
+double ParkingChargeManager::applyNightRate(double fee, time_t entryTime, time_t exitTime) {
+    struct tm* entryTm = localtime(&entryTime);
+    struct tm* exitTm = localtime(&exitTime);
+    
+    int entryHour = entryTm->tm_hour;
+    int exitHour = exitTm->tm_hour;
+    
+    double nightHours = 0.0;
+    for (int hour = entryHour; hour <= exitHour; hour++) {
+        if (hour >= 22 || hour < 6) {
+            nightHours += 1.0;
+        }
+    }
+    
+    double dayHours = (exitTime - entryTime) / 3600.0 - nightHours;
+    double nightFee = nightHours * pricingRule.baseRate * pricingRule.nightRateMultiplier;
+    double dayFee = dayHours * pricingRule.baseRate;
+    
+    return nightFee + dayFee;
+}
+
+time_t ParkingChargeManager::getStartOfDay(time_t timestamp) {
+    struct tm* timeinfo = localtime(&timestamp);
+    timeinfo->tm_hour = 0;
+    timeinfo->tm_min = 0;
+    timeinfo->tm_sec = 0;
+    return mktime(timeinfo);
+}
+
+string ParkingChargeManager::toString(double value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+string ParkingChargeManager::toString(int value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+// ParkingStatisticsManager类实现
+ParkingStatisticsManager::ParkingStatisticsManager() {
+    logger = Logger::getInstance();
+    logger->info("停车统计管理器初始化完成");
+}
+
+void ParkingStatisticsManager::updateStatistics(const vector<ParkingSpot>& spots,
+                         const vector<ParkingRecord>& activeRecords) {
+    StatisticsData newStats;
+    newStats.totalSpots = spots.size();
+    newStats.lastUpdateTime = time(NULL);
+    
+    for (vector<ParkingSpot>::const_iterator it = spots.begin(); 
+         it != spots.end(); ++it) {
+        switch (it->status) {
+            case PS_FREE:
+                newStats.freeSpots++;
+                break;
+            case PS_OCCUPIED:
+                newStats.occupiedSpots++;
+                break;
+            case PS_RESERVED:
+                newStats.reservedSpots++;
+                break;
+            case PS_MAINTENANCE:
+                newStats.maintenanceSpots++;
+                break;
+        }
+    }
+    
+    for (vector<ParkingRecord>::const_iterator it = activeRecords.begin(); 
+         it != activeRecords.end(); ++it) {
+        newStats.vehicleTypeCount[it->vehicleType]++;
+    }
+    
+    time_t currentHour = getCurrentHour();
+    if (historicalStats.find(currentHour) == historicalStats.end()) {
+        historicalStats[currentHour] = newStats;
+    }
+    
+    currentStats = newStats;
+    
+    logger->debug("停车统计数据已更新");
+}
+
+StatisticsData ParkingStatisticsManager::getCurrentStatistics() {
+    return currentStats;
+}
+
+map<time_t, StatisticsData> ParkingStatisticsManager::getHistoricalStatistics() {
+    return historicalStats;
+}
+
+double ParkingStatisticsManager::getParkingUsageRate() {
+    if (currentStats.totalSpots == 0) return 0.0;
+    
+    int usableSpots = currentStats.totalSpots - currentStats.maintenanceSpots;
+    if (usableSpots == 0) return 0.0;
+    
+    return static_cast<double>(currentStats.occupiedSpots) / usableSpots * 100.0;
+}
+
+map<VehicleType, double> ParkingStatisticsManager::getVehicleTypeDistribution() {
+    map<VehicleType, double> distribution;
+    int totalVehicles = 0;
+    
+    for (map<VehicleType, int>::const_iterator it = currentStats.vehicleTypeCount.begin(); 
+         it != currentStats.vehicleTypeCount.end(); ++it) {
+        totalVehicles += it->second;
+    }
+    
+    if (totalVehicles > 0) {
+        for (map<VehicleType, int>::const_iterator it = currentStats.vehicleTypeCount.begin(); 
+             it != currentStats.vehicleTypeCount.end(); ++it) {
+            distribution[it->first] = static_cast<double>(it->second) / totalVehicles * 100.0;
+        }
+    }
+    
+    return distribution;
+}
+
+string ParkingStatisticsManager::generateStatisticsReport() {
+    ostringstream report;
+    report << "=== 停车系统统计报告 ===" << endl;
+    report << "生成时间: " << timeToString(currentStats.lastUpdateTime) << endl;
+    report << "总车位数: " << currentStats.totalSpots << endl;
+    report << "空闲车位: " << currentStats.freeSpots << endl;
+    report << "占用车位: " << currentStats.occupiedSpots << endl;
+    report << "预定车位: " << currentStats.reservedSpots << endl;
+    report << "维护车位: " << currentStats.maintenanceSpots << endl;
+    report << "使用率: " << fixed << setprecision(2) << getParkingUsageRate() << "%" << endl;
+    
+    report << endl << "车型分布:" << endl;
+    map<VehicleType, double> distribution = getVehicleTypeDistribution();
+    for (map<VehicleType, double>::const_iterator it = distribution.begin(); 
+         it != distribution.end(); ++it) {
+        report << "  " << vehicleTypeToString(it->first) << ": " << it->second << "%" << endl;
+    }
+    
+    return report.str();
+}
+
+bool ParkingStatisticsManager::exportStatisticsToFile(const string& filename) {
+    ofstream file(filename.c_str());
+    if (!file.is_open()) {
+        logger->error("无法打开文件进行导出: " + filename);
+        return false;
+    }
+    
+    file << generateStatisticsReport();
+    file.close();
+    
+    logger->info("统计数据已导出到文件: " + filename);
+    return true;
+}
+
+time_t ParkingStatisticsManager::getCurrentHour() {
+    time_t now = time(NULL);
+    struct tm* timeinfo = localtime(&now);
+    timeinfo->tm_min = 0;
+    timeinfo->tm_sec = 0;
+    return mktime(timeinfo);
+}
+
+// DataPersistenceManager类实现
+DataPersistenceManager::DataPersistenceManager(const string& directory) 
+    : dataDirectory(directory) {
+    logger = Logger::getInstance();
+    
+    createDataDirectory();
+    logger->info("数据持久化管理器初始化完成，数据目录: " + dataDirectory);
+}
+
+bool DataPersistenceManager::saveParkingSpots(const vector<ParkingSpot>& spots) {
+    string filename = dataDirectory + "/parking_spots.dat";
+    ofstream file(filename.c_str(), ios::binary);
+    
+    if (!file.is_open()) {
+        logger->error("无法打开文件保存车位数据: " + filename);
+        return false;
+    }
+    
+    size_t count = spots.size();
+    file.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    
+    for (vector<ParkingSpot>::const_iterator it = spots.begin(); 
+         it != spots.end(); ++it) {
+        file.write(reinterpret_cast<const char*>(&(*it)), sizeof(ParkingSpot));
+    }
+    
+    file.close();
+    logger->info("车位数据已保存到文件: " + filename);
+    return true;
+}
+
+vector<ParkingSpot> DataPersistenceManager::loadParkingSpots() {
+    vector<ParkingSpot> spots;
+    string filename = dataDirectory + "/parking_spots.dat";
+    ifstream file(filename.c_str(), ios::binary);
+    
+    if (!file.is_open()) {
+        logger->warning("无法打开文件加载车位数据: " + filename);
+        return spots;
+    }
+    
+    size_t count;
+    file.read(reinterpret_cast<char*>(&count), sizeof(count));
+    
+    for (size_t i = 0; i < count; ++i) {
+        ParkingSpot spot;
+        file.read(reinterpret_cast<char*>(&spot), sizeof(ParkingSpot));
+        spots.push_back(spot);
+    }
+    
+    file.close();
+    logger->info("车位数据已从文件加载: " + filename + ", 数量: " + toString(count));
+    return spots;
+}
+
+bool DataPersistenceManager::backupSystemData() {
+    time_t now = time(NULL);
+    struct tm* timeinfo = localtime(&now);
+    char buffer[80];
+    strftime(buffer, sizeof(buffer), "%Y%m%d_%H%M%S", timeinfo);
+    
+    string backupDir = dataDirectory + "/backup_" + string(buffer);
+    
+    if (createDirectory(backupDir)) {
+        logger->info("系统数据备份完成: " + backupDir);
+        return true;
+    } else {
+        logger->error("系统数据备份失败: " + backupDir);
+        return false;
+    }
+}
+
+bool DataPersistenceManager::createDataDirectory() {
+    return createDirectory(dataDirectory);
+}
+
+bool DataPersistenceManager::createDirectory(const string& path) {
+    string command = "mkdir \"" + path + "\" 2>nul";
+    return system(command.c_str()) == 0;
+}
+
+string DataPersistenceManager::toString(size_t value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+// SmartParkingSystemExtension类实现
+SmartParkingSystemExtension::SmartParkingSystemExtension() {
+    logger = Logger::getInstance();
+    
+    recordManager = new ParkingRecordManager();
+    recommender = new ParkingRecommender();
+    alertManager = new LicensePlateAlertManager();
+    chargeManager = new ParkingChargeManager();
+    statisticsManager = new ParkingStatisticsManager();
+    persistenceManager = new DataPersistenceManager();
+    
+    loadSystemData();
+    
+    initializeSampleData();
+    
+    logger->info("智能停车系统扩展功能模块初始化完成");
+}
+
+SmartParkingSystemExtension::~SmartParkingSystemExtension() {
+    delete recordManager;
+    delete recommender;
+    delete alertManager;
+    delete chargeManager;
+    delete statisticsManager;
+    delete persistenceManager;
+}
+
+bool SmartParkingSystemExtension::addParkingSpot(const ParkingSpot& spot) {
+    for (vector<ParkingSpot>::const_iterator it = parkingSpots.begin(); 
+         it != parkingSpots.end(); ++it) {
+        if (it->id == spot.id) {
+            logger->warning("车位ID " + toString(spot.id) + " 已存在");
+            return false;
+        }
+    }
+    
+    parkingSpots.push_back(spot);
+    persistenceManager->saveParkingSpots(parkingSpots);
+    updateStatistics();
+    
+    logger->info("车位添加成功 - ID: " + toString(spot.id) + ", 位置: " + spot.location);
+    return true;
+}
+
+bool SmartParkingSystemExtension::processVehicleEntry(const string& licensePlate, VehicleType vehicleType,
+                            const string& ownerName, const string& contactInfo,
+                            const string& operatorName) {
+    VehicleInfo vehicleInfo(licensePlate, vehicleType, ownerName, contactInfo);
+    AlertInfo* alert = alertManager->processDetectedLicensePlate(licensePlate, vehicleInfo);
+    
+    if (alert != NULL) {
+        logger->warning("车辆入场被阻止，存在预警: " + licensePlate);
+        return false;
+    }
+    
+    vector<ParkingSpot> availableSpots = getAvailableParkingSpots();
+    if (availableSpots.empty()) {
+        logger->warning("没有可用车位供车辆停放: " + licensePlate);
+        return false;
+    }
+    
+    vector<RecommendationResult> recommendations = recommender->recommendSpots(availableSpots, vehicleInfo);
+    int bestSpotId = recommendations[0].spot.id;
+    
+    bool success = recordManager->addEntryRecord(licensePlate, bestSpotId, vehicleType, operatorName);
+    
+    if (success) {
+        updateParkingSpotStatus(bestSpotId, PS_OCCUPIED);
+        registerVehicle(vehicleInfo);
+        updateStatistics();
+        
+        string logMsg = "车辆入场处理完成 - 车牌: " + licensePlate + 
+                       ", 分配车位: " + toString(bestSpotId);
+        logger->info(logMsg);
+    }
+    
+    return success;
+}
+
+bool SmartParkingSystemExtension::processVehicleExit(const string& licensePlate, const string& operatorName) {
+    ParkingRecord* record = recordManager->findActiveRecordByLicense(licensePlate);
+    if (record == NULL) {
+        logger->warning("未找到车辆的活跃停车记录: " + licensePlate);
+        return false;
+    }
+    
+    time_t exitTime = time(NULL);
+    double parkingFee = chargeManager->calculateParkingFee(
+        record->entryTime, exitTime, record->vehicleType, record->parkingSpotId);
+    
+    bool paymentSuccess = chargeManager->processPayment(record->recordId, parkingFee);
+    
+    if (paymentSuccess) {
+        recordManager->addExitRecord(licensePlate, exitTime, parkingFee, operatorName);
+        updateParkingSpotStatus(record->parkingSpotId, PS_FREE);
+        updateStatistics();
+        
+        string logMsg = "车辆出场处理完成 - 车牌: " + licensePlate + 
+                       ", 费用: " + toString(parkingFee) + "元";
+        logger->info(logMsg);
+        
+        return true;
+    }
+    
+    return false;
+}
+
+vector<RecommendationResult> SmartParkingSystemExtension::getParkingRecommendations(
+    const VehicleInfo& vehicleInfo,
+    const map<string, double>& preferences) {
+    
+    vector<ParkingSpot> availableSpots = getAvailableParkingSpots();
+    return recommender->recommendSpots(availableSpots, vehicleInfo, preferences);
+}
+
+bool SmartParkingSystemExtension::addBlacklistVehicle(const VehicleInfo& vehicleInfo) {
+    return alertManager->addToBlacklist(vehicleInfo);
+}
+
+bool SmartParkingSystemExtension::addWhitelistVehicle(const VehicleInfo& vehicleInfo) {
+    return alertManager->addToWhitelist(vehicleInfo);
+}
+
+string SmartParkingSystemExtension::getSystemStatisticsReport() {
+    return statisticsManager->generateStatisticsReport();
+}
+
+void SmartParkingSystemExtension::exportAllData() {
+    time_t now = time(NULL);
+    string timestamp = toString(now);
+    
+    recordManager->exportRecordsToFile("parking_records_" + timestamp + ".csv");
+    chargeManager->exportChargeRecordsToFile("charge_records_" + timestamp + ".csv");
+    statisticsManager->exportStatisticsToFile("statistics_report_" + timestamp + ".txt");
+    
+    logger->info("所有数据导出完成");
+}
+
+bool SmartParkingSystemExtension::backupSystem() {
+    return persistenceManager->backupSystemData();
+}
+
+vector<ParkingSpot> SmartParkingSystemExtension::getParkingSpots() const {
+    return parkingSpots;
+}
+
+ParkingRecordManager& SmartParkingSystemExtension::getRecordManager() { return *recordManager; }
+ParkingRecommender& SmartParkingSystemExtension::getRecommender() { return *recommender; }
+LicensePlateAlertManager& SmartParkingSystemExtension::getAlertManager() { return *alertManager; }
+ParkingChargeManager& SmartParkingSystemExtension::getChargeManager() { return *chargeManager; }
+ParkingStatisticsManager& SmartParkingSystemExtension::getStatisticsManager() { return *statisticsManager; }
+
+void SmartParkingSystemExtension::loadSystemData() {
+    parkingSpots = persistenceManager->loadParkingSpots();
+    logger->info("系统数据加载完成，已加载车位数量: " + toString(parkingSpots.size()));
+}
+
+void SmartParkingSystemExtension::initializeSampleData() {
+    if (parkingSpots.empty()) {
+        logger->info("当前无车位数据，请手动添加车位后使用系统");
+    }
+    updateStatistics();
+}
+
+vector<ParkingSpot> SmartParkingSystemExtension::getAvailableParkingSpots() {
+    vector<ParkingSpot> availableSpots;
+    for (vector<ParkingSpot>::const_iterator it = parkingSpots.begin(); 
+         it != parkingSpots.end(); ++it) {
+        if (it->status == PS_FREE) {
+            availableSpots.push_back(*it);
+        }
+    }
+    return availableSpots;
+}
+
+void SmartParkingSystemExtension::updateParkingSpotStatus(int spotId, ParkingStatus newStatus) {
+    for (vector<ParkingSpot>::iterator it = parkingSpots.begin(); 
+         it != parkingSpots.end(); ++it) {
+        if (it->id == spotId) {
+            it->status = newStatus;
+            if (newStatus == PS_FREE) {
+                it->lastFreedTime = time(NULL);
+            } else if (newStatus == PS_OCCUPIED) {
+                it->lastOccupiedTime = time(NULL);
+            }
+            break;
+        }
+    }
+}
+
+void SmartParkingSystemExtension::registerVehicle(const VehicleInfo& vehicleInfo) {
+    registeredVehicles[vehicleInfo.licensePlate] = vehicleInfo;
+}
+
+void SmartParkingSystemExtension::updateStatistics() {
+    vector<ParkingRecord> activeRecords = recordManager->getAllActiveRecords();
+    statisticsManager->updateStatistics(parkingSpots, activeRecords);
+}
+
+string SmartParkingSystemExtension::toString(int value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+string SmartParkingSystemExtension::toString(double value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+string SmartParkingSystemExtension::toString(time_t value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+string SmartParkingSystemExtension::toString(size_t value) {
+    ostringstream oss;
+    oss << value;
+    return oss.str();
+}
+
+// 辅助函数实现
+VehicleType selectVehicleType() {
+    int choice;
+    cout << "\n请选择车型（输入对应数字）：" << endl;
+    cout << "1. 小型汽车" << endl;
+    cout << "2. SUV" << endl;
+    cout << "3. 卡车" << endl;
+    cout << "4. 电动车" << endl;
+    cout << "5. 摩托车" << endl;
+    cout << "6. VIP车辆" << endl;
+    cout << "请输入选择：";
+    
+    while (!(cin >> choice) || choice < 1 || choice > 6) {
+        cin.clear();
+        cin.ignore(numeric_limits<streamsize>::max(), '\n');
+        cout << "输入无效，请重新输入1-6之间的数字：";
+    }
+    
+    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+    switch (choice) {
+        case 1: return VT_CAR;
+        case 2: return VT_SUV;
+        case 3: return VT_TRUCK;
+        case 4: return VT_ELECTRIC;
+        case 5: return VT_MOTORCYCLE;
+        case 6: return VT_VIP;
+        default: return VT_UNKNOWN;
+    }
+}
+
+bool inputBoolean(const string& prompt) {
+    string input;
+    cout << prompt << "（输入y/n）：";
+    while (cin >> input) {
+        if (input == "y" || input == "Y") return true;
+        if (input == "n" || input == "N") return false;
+        cout << "输入无效，请输入y或n：";
+    }
+    return false;
+}
+
+void demonstrateSmartParkingSystem() {
+    cout << "=== 智能停车系统扩展功能演示 ===" << endl << endl;
+    
+    SmartParkingSystemExtension parkingSystem;
+    int choice;
+    
+    do {
+        cout << "\n===== 系统功能菜单 =====" << endl;
+        cout << "1. 手动添加车位" << endl;
+        cout << "2. 添加黑名单车辆" << endl;
+        cout << "3. 添加白名单车辆" << endl;
+        cout << "4. 车辆入场" << endl;
+        cout << "5. 车辆出场" << endl;
+        cout << "6. 车位推荐查询" << endl;
+        cout << "7. 查看系统统计报告" << endl;
+        cout << "8. 导出所有数据" << endl;
+        cout << "9. 系统备份" << endl;
+        cout << "0. 退出系统" << endl;
+        cout << "========================" << endl;
+        cout << "请输入功能编号：";
+        
+        while (!(cin >> choice) || choice < 0 || choice > 9) {
+            cin.clear();
+            cin.ignore(numeric_limits<streamsize>::max(), '\n');
+            cout << "输入无效，请重新输入0-9之间的数字：";
+        }
+        cin.ignore(numeric_limits<streamsize>::max(), '\n');
+        
+        switch (choice) {
+            case 1: {
+                cout << "\n=== 手动添加车位 ===" << endl;
+                int spotId;
+                string location;
+                double distance;
+                double rate;
+                
+                cout << "请输入车位ID：";
+                while (!(cin >> spotId) || spotId <= 0) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "车位ID必须为正整数，请重新输入：";
+                }
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                
+                cout << "请输入车位位置（例如：A区-001）：";
+                getline(cin, location);
+                
+                cout << "请输入距离入口的距离（米）：";
+                while (!(cin >> distance) || distance < 0) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "距离必须为非负数，请重新输入：";
+                }
+                
+                cout << "请输入每小时费率（元）：";
+                while (!(cin >> rate) || rate < 0) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "费率必须为非负数，请重新输入：";
+                }
+                
+                VehicleType suitableType = selectVehicleType();
+                bool hasCharger = inputBoolean("该车位是否配备充电桩");
+                bool isCovered = inputBoolean("该车位是否有顶棚保护");
+                
+                ParkingSpot newSpot(spotId, location, distance, suitableType, rate, hasCharger, isCovered);
+                if (parkingSystem.addParkingSpot(newSpot)) {
+                    cout << "车位添加成功！" << endl;
+                } else {
+                    cout << "车位添加失败！" << endl;
+                }
+                break;
+            }
+            
+            case 2: {
+                cout << "\n=== 添加黑名单车辆 ===" << endl;
+                string plate, owner, contact;
+                
+                cout << "请输入车牌号：";
+                getline(cin, plate);
+                
+                cout << "请输入车主姓名：";
+                getline(cin, owner);
+                
+                cout << "请输入联系电话：";
+                getline(cin, contact);
+                
+                VehicleType type = selectVehicleType();
+                VehicleInfo vehicle(plate, type, owner, contact);
+                
+                if (parkingSystem.addBlacklistVehicle(vehicle)) {
+                    cout << "黑名单车辆添加成功！" << endl;
+                } else {
+                    cout << "黑名单车辆添加失败！" << endl;
+                }
+                break;
+            }
+            
+            case 3: {
+                cout << "\n=== 添加白名单车辆 ===" << endl;
+                string plate, owner, contact;
+                
+                cout << "请输入车牌号：";
+                getline(cin, plate);
+                
+                cout << "请输入车主姓名：";
+                getline(cin, owner);
+                
+                cout << "请输入联系电话：";
+                getline(cin, contact);
+                
+                VehicleType type = selectVehicleType();
+                VehicleInfo vehicle(plate, type, owner, contact);
+                
+                if (parkingSystem.addWhitelistVehicle(vehicle)) {
+                    cout << "白名单车辆添加成功！" << endl;
+                } else {
+                    cout << "白名单车辆添加失败！" << endl;
+                }
+                break;
+            }
+            
+            case 4: {
+                cout << "\n=== 车辆入场 ===" << endl;
+                string plate, owner, contact, operatorName;
+                
+                cout << "请输入车牌号：";
+                getline(cin, plate);
+                
+                cout << "请输入车主姓名：";
+                getline(cin, owner);
+                
+                cout << "请输入联系电话：";
+                getline(cin, contact);
+                
+                cout << "请输入操作员姓名：";
+                getline(cin, operatorName);
+                
+                VehicleType type = selectVehicleType();
+                
+                if (parkingSystem.processVehicleEntry(plate, type, owner, contact, operatorName)) {
+                    cout << "车辆入场成功！" << endl;
+                } else {
+                    cout << "车辆入场失败！" << endl;
+                }
+                break;
+            }
+            
+            case 5: {
+                cout << "\n=== 车辆出场 ===" << endl;
+                string plate, operatorName;
+                
+                cout << "请输入车牌号：";
+                getline(cin, plate);
+                
+                cout << "请输入操作员姓名：";
+                getline(cin, operatorName);
+                
+                if (parkingSystem.processVehicleExit(plate, operatorName)) {
+                    cout << "车辆出场成功！" << endl;
+                } else {
+                    cout << "车辆出场失败！" << endl;
+                }
+                break;
+            }
+            
+            case 6: {
+                cout << "\n=== 车位推荐查询 ===" << endl;
+                string plate, owner, contact;
+                
+                cout << "请输入车牌号：";
+                getline(cin, plate);
+                
+                cout << "请输入车主姓名：";
+                getline(cin, owner);
+                
+                cout << "请输入联系电话：";
+                getline(cin, contact);
+                
+                VehicleType type = selectVehicleType();
+                VehicleInfo vehicle(plate, type, owner, contact);
+                
+                map<string, double> preferences;
+                cout << "\n设置车位偏好（权重0-0.5之间，总和不超过0.5）" << endl;
+                double chargerWeight, distanceWeight;
+                
+                cout << "充电桩偏好权重：";
+                while (!(cin >> chargerWeight) || chargerWeight < 0 || chargerWeight > 0.5) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "权重必须在0-0.5之间，请重新输入：";
+                }
+                
+                cout << "近距离偏好权重：";
+                while (!(cin >> distanceWeight) || distanceWeight < 0 || distanceWeight > 0.5 || (chargerWeight + distanceWeight) > 0.5) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "权重必须在0-0.5之间，且与充电桩权重总和不超过0.5，请重新输入：";
+                }
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                
+                preferences["hasCharger"] = chargerWeight;
+                preferences["closeDistance"] = distanceWeight;
+                
+                vector<RecommendationResult> recommendations = parkingSystem.getParkingRecommendations(vehicle, preferences);
+                
+                if (!recommendations.empty()) {
+                    cout << "\n推荐车位列表（前3个）：" << endl;
+                    for (size_t i = 0; i < recommendations.size() && i < 3; ++i) {
+                        const RecommendationResult& rec = recommendations[i];
+                        cout << (i + 1) << ". 车位ID：" << rec.spot.id 
+                             << "，位置：" << rec.spot.location
+                             << "，分数：" << fixed << setprecision(2) << rec.score
+                             << "，推荐理由：" << rec.reason << endl;
+                    }
+                } else {
+                    cout << "暂无可用车位推荐！" << endl;
+                }
+                break;
+            }
+            
+            case 7: {
+                cout << "\n=== 系统统计报告 ===" << endl;
+                string report = parkingSystem.getSystemStatisticsReport();
+                cout << report << endl;
+                break;
+            }
+            
+            case 8: {
+                cout << "\n=== 导出所有数据 ===" << endl;
+                parkingSystem.exportAllData();
+                cout << "数据导出完成！文件保存在当前目录" << endl;
+                break;
+            }
+            
+            case 9: {
+                cout << "\n=== 系统备份 ===" << endl;
+                if (parkingSystem.backupSystem()) {
+                    cout << "系统备份完成！" << endl;
+                } else {
+                    cout << "系统备份失败！" << endl;
+                }
+                break;
+            }
+            
+            case 0: {
+                cout << "\n感谢使用智能停车系统，再见！" << endl;
+                break;
+            }
+        }
+        
+        if (choice != 0) {
+            cout << "\n按回车键继续..." << endl;
+            cin.get();
+        }
+        
+    } while (choice != 0);
+}
+
+// 主函数
+int main() {
+    cout << "智能停车系统扩展功能模块 " << endl;
+    cout << "=========================================" << endl;
+    cout << "说明：所有数据需手动输入，无预设示例数据" << endl;
+    cout << "=========================================" << endl;
+    
+    try {
+        demonstrateSmartParkingSystem();
+    } catch (const exception& e) {
+        cerr << "系统运行出现异常: " << e.what() << endl;
+        return 1;
+    }
+    
+    return 0;
+}
